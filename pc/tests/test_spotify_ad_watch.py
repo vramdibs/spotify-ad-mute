@@ -53,6 +53,14 @@ def test_track_after_mute_unmutes():
     assert watcher.on_uri("spotify:track:12VRlypMnsX09G2iFGVSs5", now=31.0) is Decision.NONE
 
 
+def test_track_clears_in_ad_break_without_muted_flag():
+    watcher = Watcher()
+    watcher.in_ad_break = True
+    watcher.muted = False
+    assert watcher.on_uri("spotify:track:abc", now=1.0) is Decision.UNMUTE
+    assert watcher.in_ad_break is False
+
+
 def test_second_ad_mutes_again():
     watcher = Watcher()
     watcher.on_uri("spotify:ad:a6de110d", now=0.0)
@@ -319,7 +327,7 @@ def test_unmute_reaches_sink_opened_later():
     watcher = Watcher()
     watcher.on_uri("spotify:ad:a6de110d", now=0.0)
     watcher.on_uri("spotify:ad:a6de110d", now=1.0)
-    waves = iter([[4], [11], [11]])
+    waves = iter([[4], [4], [11], [11]])
     cleared = []
     handle_uri(
         watcher,
@@ -353,7 +361,7 @@ def test_catch_up_last_track_unmutes_without_replaying_ads():
         sink_ids_fn=lambda: [9],
     )
     assert sent == []
-    assert muted == [False, False, False]
+    assert muted == [False, False, False, False]
     assert watcher.muted is False
 
 
@@ -484,6 +492,43 @@ def test_reconcile_mpris_overrides_catch_up_unmute():
     assert uri == "spotify:ad:live"
     assert watcher.muted is True
     assert muted and all(muted)
+
+
+def test_reconcile_mpris_track_unmutes_after_catch_up_ad():
+    watcher = Watcher()
+    watcher.on_uri("spotify:ad:stale", now=0.0)
+    toggles = []
+    uri = reconcile_watcher_with_mpris(
+        watcher,
+        read_mpris_fn=lambda: "spotify:track:now",
+        set_muted=lambda sink_id, flag: toggles.append(flag),
+        sink_ids_fn=lambda: [7],
+        now=5.0,
+    )
+    assert uri == "spotify:track:now"
+    assert watcher.muted is False
+    assert watcher.in_ad_break is False
+    assert False in toggles
+
+
+def test_advance_mpris_same_track_unmutes_when_still_marked_muted():
+    watcher = Watcher()
+    watcher.on_uri("spotify:ad:a6de110d", now=0.0)
+    cleared = []
+    track = "spotify:track:12VRlypMnsX09G2iFGVSs5"
+    last = advance_mpris(
+        watcher,
+        last_mpris_uri=track,
+        read_mpris_fn=lambda: track,
+        now=10.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: None,
+        set_muted=lambda sink_id, flag: cleared.append(flag),
+        sink_ids_fn=lambda: [4],
+    )
+    assert last == track
+    assert watcher.muted is False
+    assert False in cleared
 
 
 def test_release_mute_skipped_while_spotify_still_running():

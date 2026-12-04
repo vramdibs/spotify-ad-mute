@@ -38,13 +38,19 @@ class Watcher:
                 return Decision.MUTE
             return Decision.NONE
         if isinstance(uri, str) and uri.startswith("spotify:track:"):
+            leaving_ad = self.in_ad_break or self.muted
             self.in_ad_break = False
-        if self.muted:
-            self.muted = False
-            self.mute_applied = False
-            self.armed_uri = None
-            self.arm_at = None
-            return Decision.UNMUTE
+            if self.muted:
+                self.muted = False
+                self.mute_applied = False
+                self.armed_uri = None
+                self.arm_at = None
+                return Decision.UNMUTE
+            if leaving_ad:
+                self.armed_uri = None
+                self.arm_at = None
+                self.mute_applied = False
+                return Decision.UNMUTE
         self.armed_uri = None
         self.arm_at = None
         self.mute_applied = False
@@ -215,6 +221,41 @@ def touch_spotify_mute(set_muted, sink_ids_fn):
         set_muted(sink_id, True)
 
 
+def touch_spotify_unmute(set_muted, sink_ids_fn):
+    for sink_id in sink_ids_fn():
+        set_muted(sink_id, False)
+
+
+def spotify_sink_mute_states(sink_inputs=None):
+    if sink_inputs is None:
+        completed = subprocess.run(
+            ["pactl", "-f", "json", "list", "sink-inputs"],
+            capture_output=True,
+            text=True,
+            check=False,
+        )
+        if completed.returncode != 0 or not completed.stdout.strip():
+            return []
+        payload = json.loads(completed.stdout)
+        if isinstance(payload, dict):
+            payload = payload.get("sink_inputs") or payload.get("sink-inputs") or []
+        sink_inputs = payload
+    states = []
+    for sink_id in spotify_sink_ids(sink_inputs):
+        for item in sink_inputs:
+            if int(item.get("index", -1)) != sink_id:
+                continue
+            states.append((sink_id, bool(item.get("mute"))))
+            break
+    return states
+
+
+def ensure_spotify_audible(set_muted, sink_states_fn=spotify_sink_mute_states):
+    for sink_id, muted in sink_states_fn():
+        if muted:
+            set_muted(sink_id, False)
+
+
 def should_aggressive_poll(watcher, last_mpris_uri):
     if watcher.muted or watcher.in_ad_break:
         return True
@@ -239,8 +280,11 @@ class MuteEnforcer:
             self._active = bool(active)
             if active:
                 self._start()
-            else:
-                self._stop_running()
+
+    def shutdown(self):
+        with self._lock:
+            self._active = False
+            self._stop_running()
 
     def _start(self):
         self._stop.clear()
@@ -294,6 +338,8 @@ class MuteEnforcer:
                 if not line:
                     break
                 lower = line.lower()
+                if "new" not in lower:
+                    continue
                 if "sink-input" in lower or "sink input" in lower:
                     touch_spotify_mute(self._set_muted, self._sink_ids_fn)
             if proc is not None:
@@ -320,14 +366,32 @@ def advance_mpris(
     next_fn,
     set_muted,
     sink_ids_fn,
+    enforcer=None,
 ):
     """MPRIS is mute-only. Skip (Next) comes from the log pair only."""
     uri = read_mpris_fn()
     if uri is None:
         return last_mpris_uri
     if uri.startswith("spotify:track:"):
-        if uri != last_mpris_uri:
-            handle_uri(watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn)
+        prev_ad = isinstance(last_mpris_uri, str) and last_mpris_uri.startswith(
+            "spotify:ad:"
+        )
+        if (
+            uri != last_mpris_uri
+            or watcher.muted
+            or watcher.in_ad_break
+            or prev_ad
+        ):
+            handle_uri(
+                watcher,
+                uri,
+                now,
+                sleep_fn,
+                next_fn,
+                set_muted,
+                sink_ids_fn,
+                enforcer=enforcer,
+            )
         return uri
     if uri.startswith("spotify:ad:"):
         _keep_ad_muted(watcher, uri, now, set_muted, sink_ids_fn, sleep_fn)
@@ -415,9 +479,14 @@ def reapply_mute(set_muted, sink_ids_fn, sleep_fn):
             set_muted(sink_id, True)
 
 
-def handle_uri(watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn):
+def handle_uri(
+    watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn, enforcer=None
+):
     for decision in decide_after(watcher, uri, now, sleep_fn, lambda current=uri: current):
         if decision is Decision.UNMUTE:
+            if enforcer is not None:
+                enforcer.sync(False)
+            touch_spotify_unmute(set_muted, sink_ids_fn)
             reapply_unmute(set_muted, sink_ids_fn, sleep_fn)
             continue
         if decision is Decision.MUTE:
@@ -438,8 +507,10 @@ def apply_historical(watcher, uri, set_muted, sink_ids_fn, sleep_fn, now):
     if isinstance(uri, str) and uri.startswith("spotify:track:"):
         watcher.muted = False
         watcher.mute_applied = False
+        watcher.in_ad_break = False
         watcher.armed_uri = None
         watcher.arm_at = None
+        touch_spotify_unmute(set_muted, sink_ids_fn)
         reapply_unmute(set_muted, sink_ids_fn, sleep_fn)
 
 
@@ -535,10 +606,13 @@ def read_log_tail_lines(path, max_bytes=LOG_TAIL_BYTES):
 
 
 def reconcile_watcher_with_mpris(watcher, read_mpris_fn, set_muted, sink_ids_fn, now):
+    """MPRIS overrides stale ad state left by log tail catch-up."""
     uri = read_mpris_fn()
     if isinstance(uri, str) and uri.startswith("spotify:ad:"):
         apply_historical(watcher, uri, set_muted, sink_ids_fn, time.sleep, now)
         touch_spotify_mute(set_muted, sink_ids_fn)
+    elif isinstance(uri, str) and uri.startswith("spotify:track:"):
+        apply_historical(watcher, uri, set_muted, sink_ids_fn, time.sleep, now)
     return uri
 
 
@@ -548,15 +622,11 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
     try:
         _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn)
     finally:
-        enforcer.sync(False)
+        enforcer.shutdown()
 
 
 def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
     now = time.time()
-    last_mpris_uri = reconcile_watcher_with_mpris(
-        watcher, read_mpris_fn, _pactl_set, _live_sink_ids, now
-    )
-    enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
     tail = read_log_tail_lines(log_path)
     cursor, _last_log_uri = catch_up_lines(
         tail,
@@ -569,7 +639,7 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
     )
     last_mpris_uri = reconcile_watcher_with_mpris(
         watcher, read_mpris_fn, _pactl_set, _live_sink_ids, time.time()
-    ) or last_mpris_uri
+    )
     enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
     last_mpris_uri = advance_mpris(
         watcher,
@@ -580,12 +650,12 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
         press_next,
         _pactl_set,
         _live_sink_ids,
+        enforcer=enforcer,
     )
     enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
     with open(log_path, "r", encoding="utf-8", errors="replace") as handle:
         handle.seek(0, 2)
         while still_running():
-            enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
             last_mpris_uri = advance_mpris(
                 watcher,
                 last_mpris_uri,
@@ -595,9 +665,15 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
                 press_next,
                 _pactl_set,
                 _live_sink_ids,
+                enforcer=enforcer,
             )
+            enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
             if should_aggressive_poll(watcher, last_mpris_uri):
                 touch_spotify_mute(_pactl_set, _live_sink_ids)
+            elif isinstance(last_mpris_uri, str) and last_mpris_uri.startswith(
+                "spotify:track:"
+            ):
+                ensure_spotify_audible(_pactl_set)
             line = handle.readline()
             if line:
                 uri = cursor.feed(line)
@@ -612,7 +688,9 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
                         press_next,
                         _pactl_set,
                         _live_sink_ids,
+                        enforcer=enforcer,
                     )
+                    enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
             else:
                 pause = (
                     AD_POLL_SLEEP
