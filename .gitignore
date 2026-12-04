@@ -1,4 +1,6 @@
 .cursor/
+AGENTS.md
+CLAUDE.md
 __pycache__/
 *.pyc
 .sdk/
