@@ -11,7 +11,7 @@
 
 Пока плеер закрыт, процесса `spotify_ad_watch.py` нет. При новом запуске без уже открытой сессии обёртка обнуляет `~/.var/app/com.spotify.Client/data/spotify-ad.log` и поднимает Spotify с `--log-file` и `--debug-level=1`.
 
-Глушит по паре в журнале `track_uri` + `ad: yes/no` и по MPRIS (`playerctl` или D-Bus). Next вотчер не шлёт; пропуск вручную: `playerctl -p spotify next`. В брейке опрос каждые 50 ms и удержание sink-input на нулевой громкости.
+Глушит по паре в журнале `track_uri` + `ad: yes/no` и по MPRIS (`playerctl` или D-Bus). Next вотчер не шлёт; пропуск вручную: `playerctl -p spotify next`. В брейке опрос около 30 ms; фоновый поток снова ставит mute примерно каждые 10 ms и на новые sink-input PipeWire. При рестарте вотчера mute не снимается, пока Flatpak Spotify ещё открыт.
 
 Проверка:
 

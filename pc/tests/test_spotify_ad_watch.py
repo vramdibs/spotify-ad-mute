@@ -19,6 +19,9 @@ from spotify_ad_watch import (
     advance_mpris,
     press_next,
     read_mpris_track_uri,
+    read_log_tail_lines,
+    reconcile_watcher_with_mpris,
+    release_mute_if_spotify_stopped,
     run_child,
     session_argv,
     spotify_sink_ids,
@@ -129,6 +132,20 @@ def test_sink_ids_match_spotify_only():
         {"index": 9, "properties": {"application.name": "Spotify", "application.process.binary": "spotify"}},
     ]
     assert spotify_sink_ids(rows) == [9]
+
+
+def test_sink_ids_match_pipewire_node_name_without_binary():
+    rows = [
+        {
+            "index": 99,
+            "properties": {
+                "application.name": "Spotify",
+                "node.name": "spotify",
+                "media.name": "Spotify",
+            },
+        },
+    ]
+    assert spotify_sink_ids(rows) == [99]
 
 
 def test_argv_without_log_has_no_debug_flag():
@@ -442,3 +459,44 @@ def test_advance_mpris_track_change_does_not_skip():
     )
     assert last == new_track
     assert skipped == []
+
+
+def test_read_log_tail_lines_keeps_recent_lines(tmp_path):
+    path = tmp_path / "spotify-ad.log"
+    path.write_text("old\n" * 50 + "tail track_uri: spotify:ad:x\nad: yes\n")
+    tail = read_log_tail_lines(path, max_bytes=64)
+    joined = "".join(tail)
+    assert "spotify:ad:x" in joined
+    assert joined.count("old\n") < 50
+
+
+def test_reconcile_mpris_overrides_catch_up_unmute():
+    watcher = Watcher()
+    watcher.muted = False
+    muted = []
+    uri = reconcile_watcher_with_mpris(
+        watcher,
+        read_mpris_fn=lambda: "spotify:ad:live",
+        set_muted=lambda sink_id, flag: muted.append(flag),
+        sink_ids_fn=lambda: [3],
+        now=10.0,
+    )
+    assert uri == "spotify:ad:live"
+    assert watcher.muted is True
+    assert muted and all(muted)
+
+
+def test_release_mute_skipped_while_spotify_still_running():
+    cleared = []
+    import spotify_ad_watch as mod
+
+    original = mod._pactl_set
+    mod._pactl_set = lambda sink_id, flag: cleared.append(flag)
+    mod._live_sink_ids = lambda: [1]
+    try:
+        release_mute_if_spotify_stopped(still_running_fn=lambda: True)
+        assert cleared == []
+        release_mute_if_spotify_stopped(still_running_fn=lambda: False)
+        assert cleared == [False]
+    finally:
+        mod._pactl_set = original
