@@ -11,7 +11,7 @@
 
 Пока плеер закрыт, процесса `spotify_ad_watch.py` нет. При новом запуске без уже открытой сессии обёртка обнуляет `~/.var/app/com.spotify.Client/data/spotify-ad.log` и поднимает Spotify с `--log-file` и `--debug-level=1`.
 
-Сначала вотчер смотрит пару в журнале: `track_uri` и `ad: yes/no`. Если клиент обновил MPRIS (`mpris:trackid` вида `/com/spotify/ad/` или `/com/spotify/track/`), а в журнале пары нет, в том же цикле идёт запасной опрос через `playerctl` или D-Bus.
+Глушит и жмёт Next по паре в журнале: `track_uri` и `ad: yes/no`. MPRIS (`playerctl` или D-Bus) без строки в журнале только глушит, Next не шлёт — кратковременный `spotify:ad` в метаданных во время трека не перескакивает очередь.
 
 Проверка:
 
