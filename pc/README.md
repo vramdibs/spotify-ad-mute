@@ -9,7 +9,9 @@ From the clone root:
 
 The script writes a user unit with this clone's path and a launcher in `~/.local/share/applications`. If `com.spotify.Client` is not installed, the launcher is skipped and the unit is still written.
 
-While the player is closed, there is no `spotify_ad_watch.py` process. The log `~/.var/app/com.spotify.Client/data/spotify-ad.log` is cleared only when `playerctl` is absent and the session goes through the log.
+While the player is closed, there is no `spotify_ad_watch.py` process. On a fresh launch without an existing session, the wrapper truncates `~/.var/app/com.spotify.Client/data/spotify-ad.log` and starts Spotify with `--log-file` and `--debug-level=1`.
+
+Detection uses the log pair `track_uri` plus `ad: yes/no` first. If Spotify updates MPRIS (`mpris:trackid` under `/com/spotify/ad/` or `/com/spotify/track/`) without writing that pair, the watcher falls back to `playerctl` or D-Bus on the same loop.
 
 Check:
 

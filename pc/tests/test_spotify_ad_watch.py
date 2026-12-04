@@ -15,10 +15,14 @@ from spotify_ad_watch import (
     catch_up_lines,
     follow_lines,
     handle_uri,
+    mpris_catch_up_if_needed,
+    poll_mpris_if_changed,
     press_next,
+    read_mpris_track_uri,
     run_child,
     session_argv,
     spotify_sink_ids,
+    trackid_from_dbus_metadata,
     truncate_log,
     uri_from_mpris_line,
     cmdline_has_log,
@@ -315,3 +319,95 @@ def test_first_mpris_uri_returns_track():
 
 def test_first_mpris_uri_none_after_deadline():
     assert first_mpris_uri(["noise"], lambda: 20) is None
+
+
+def test_trackid_from_dbus_metadata_parses_ad_path():
+    sample = """
+       variant       array [
+         dict entry(
+            string "mpris:trackid"
+            variant                string "/com/spotify/ad/345232a89e53486e8bae658afcea6a93"
+         )
+"""
+    assert (
+        trackid_from_dbus_metadata(sample)
+        == "spotify:ad:345232a89e53486e8bae658afcea6a93"
+    )
+
+
+def test_read_mpris_track_uri_uses_playerctl_output():
+    def runner(argv, capture_output, text, check):
+        assert argv[:4] == ["playerctl", "-p", "spotify", "metadata"]
+        class Result:
+            returncode = 0
+            stdout = "/com/spotify/ad/abc\n"
+
+        return Result()
+
+    assert read_mpris_track_uri(runner=runner) == "spotify:ad:abc"
+
+
+def test_mpris_catch_up_mutes_when_log_left_watcher_on_track():
+    watcher = Watcher()
+    catch_up_lines(
+        [
+            "track_uri: spotify:track:12VRlypMnsX09G2iFGVSs5",
+            "ad: no",
+        ],
+        watcher,
+        now=0.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: None,
+        set_muted=lambda sink_id, flag: None,
+        sink_ids_fn=lambda: [9],
+    )
+    muted = []
+    skipped = []
+    mpris_catch_up_if_needed(
+        watcher,
+        read_mpris_fn=lambda: "spotify:ad:a6de110d",
+        now=1.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: skipped.append("next"),
+        set_muted=lambda sink_id, flag: muted.append(flag),
+        sink_ids_fn=lambda: [9],
+    )
+    assert muted == [True]
+    assert skipped == ["next"]
+
+
+def test_poll_mpris_if_changed_ignores_same_uri():
+    watcher = Watcher()
+    watcher.on_uri("spotify:ad:a6de110d", now=0.0)
+    calls = []
+    last = poll_mpris_if_changed(
+        watcher,
+        "spotify:ad:a6de110d",
+        read_mpris_fn=lambda: "spotify:ad:a6de110d",
+        now=1.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: calls.append("next"),
+        set_muted=lambda sink_id, flag: calls.append(flag),
+        sink_ids_fn=lambda: [9],
+    )
+    assert last == "spotify:ad:a6de110d"
+    assert calls == []
+
+
+def test_poll_mpris_if_changed_reacts_to_new_ad_uri():
+    watcher = Watcher()
+    muted = []
+    skipped = []
+    last = poll_mpris_if_changed(
+        watcher,
+        "spotify:track:12VRlypMnsX09G2iFGVSs5",
+        read_mpris_fn=lambda: "spotify:ad:f71e6526",
+        now=1.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: skipped.append("next"),
+        set_muted=lambda sink_id, flag: muted.append(flag),
+        sink_ids_fn=lambda: [9],
+    )
+    assert last == "spotify:ad:f71e6526"
+    assert muted == [True]
+    assert skipped == ["next"]
