@@ -101,8 +101,26 @@ def test_decide_after_mutes_then_skips_without_waiting():
         sleep_fn=sleep_fn,
         read_again_fn=lambda: "spotify:ad:a6de110d",
     )
-    assert actions == [Decision.MUTE, Decision.NEXT]
+    assert actions == [Decision.MUTE]
     assert slept == []
+
+
+def test_second_ad_in_break_mutes_without_skip():
+    watcher = Watcher()
+    assert decide_after(
+        watcher,
+        "spotify:ad:a6de110d",
+        now=0.0,
+        sleep_fn=lambda _seconds: None,
+        read_again_fn=lambda: None,
+    ) == [Decision.MUTE]
+    assert decide_after(
+        watcher,
+        "spotify:ad:f71e6526",
+        now=1.0,
+        sleep_fn=lambda _seconds: None,
+        read_again_fn=lambda: None,
+    ) == [Decision.MUTE]
 
 
 def test_sink_ids_match_spotify_only():

@@ -11,7 +11,7 @@
 
 Пока плеер закрыт, процесса `spotify_ad_watch.py` нет. При новом запуске без уже открытой сессии обёртка обнуляет `~/.var/app/com.spotify.Client/data/spotify-ad.log` и поднимает Spotify с `--log-file` и `--debug-level=1`.
 
-Глушит и жмёт Next по паре в журнале: `track_uri` и `ad: yes/no`. MPRIS (`playerctl` или D-Bus) без строки в журнале только глушит, Next не шлёт — кратковременный `spotify:ad` в метаданных во время трека не перескакивает очередь.
+Глушит по паре в журнале `track_uri` + `ad: yes/no` и по MPRIS (`playerctl` или D-Bus). Next вотчер не шлёт; пропуск вручную: `playerctl -p spotify next`. В брейке опрос каждые 50 ms и удержание sink-input на нулевой громкости.
 
 Проверка:
 

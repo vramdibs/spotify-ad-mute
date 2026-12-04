@@ -11,7 +11,7 @@ The script writes a user unit with this clone's path and a launcher in `~/.local
 
 While the player is closed, there is no `spotify_ad_watch.py` process. On a fresh launch without an existing session, the wrapper truncates `~/.var/app/com.spotify.Client/data/spotify-ad.log` and starts Spotify with `--log-file` and `--debug-level=1`.
 
-Detection uses the log pair `track_uri` plus `ad: yes/no` for mute and skip. MPRIS (`playerctl` or D-Bus) is mute-only when the log pair is missing: it does not press Next, so brief ad metadata during a track cannot skip the queue.
+Detection uses the log pair `track_uri` plus `ad: yes/no` and MPRIS (`playerctl` or D-Bus) for mute only. The watcher does not press Next; skip ads manually with `playerctl -p spotify next` if you want. During an ad break the loop polls every 50 ms and keeps sink-input volume at zero.
 
 Check:
 

@@ -25,6 +25,7 @@ class Watcher:
         self.arm_at = None
         self.muted = False
         self.mute_applied = False
+        self.in_ad_break = False
 
     def on_uri(self, uri, now):
         if isinstance(uri, str) and uri.startswith("spotify:ad:"):
@@ -35,6 +36,8 @@ class Watcher:
                 self.mute_applied = True
                 return Decision.MUTE
             return Decision.NONE
+        if isinstance(uri, str) and uri.startswith("spotify:track:"):
+            self.in_ad_break = False
         if self.muted:
             self.muted = False
             self.mute_applied = False
@@ -98,11 +101,14 @@ def decide_after(watcher, uri, now, sleep_fn, read_again_fn):
     del sleep_fn, read_again_fn
     decision = watcher.on_uri(uri, now)
     if decision is Decision.MUTE:
-        return [Decision.MUTE, Decision.NEXT]
+        watcher.in_ad_break = True
+        return [Decision.MUTE]
     return [decision]
 
 
 LOG_PATH = Path.home() / ".var/app/com.spotify.Client/data/spotify-ad.log"
+AD_POLL_SLEEP = 0.05
+IDLE_POLL_SLEEP = 0.2
 
 
 def spotify_sink_ids(sink_inputs):
@@ -197,6 +203,14 @@ def _mute_ad_slot(watcher, uri, now, set_muted, sink_ids_fn):
 def touch_spotify_mute(set_muted, sink_ids_fn):
     for sink_id in sink_ids_fn():
         set_muted(sink_id, True)
+
+
+def should_aggressive_poll(watcher, last_mpris_uri):
+    if watcher.muted or watcher.in_ad_break:
+        return True
+    if isinstance(last_mpris_uri, str) and last_mpris_uri.startswith("spotify:ad:"):
+        return True
+    return False
 
 
 def _keep_ad_muted(watcher, uri, now, set_muted, sink_ids_fn, sleep_fn):
@@ -327,7 +341,8 @@ def apply_historical(watcher, uri, set_muted, sink_ids_fn, sleep_fn, now):
         watcher.arm_at = now - 1.0
         watcher.muted = True
         watcher.mute_applied = True
-        reapply_mute(set_muted, sink_ids_fn, sleep_fn)
+        watcher.in_ad_break = True
+        touch_spotify_mute(set_muted, sink_ids_fn)
         return
     if isinstance(uri, str) and uri.startswith("spotify:track:"):
         watcher.muted = False
@@ -442,22 +457,6 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
             _live_sink_ids,
         )
         while still_running():
-            line = handle.readline()
-            if line:
-                uri = cursor.feed(line)
-                if uri:
-                    last_log_uri = uri
-                    handle_uri(
-                        watcher,
-                        uri,
-                        time.time(),
-                        time.sleep,
-                        press_next,
-                        _pactl_set,
-                        _live_sink_ids,
-                    )
-            else:
-                time.sleep(0.2)
             last_mpris_uri = advance_mpris(
                 watcher,
                 last_mpris_uri,
@@ -468,6 +467,27 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
                 _pactl_set,
                 _live_sink_ids,
             )
+            if should_aggressive_poll(watcher, last_mpris_uri):
+                touch_spotify_mute(_pactl_set, _live_sink_ids)
+            line = handle.readline()
+            if line:
+                uri = cursor.feed(line)
+                if uri:
+                    last_log_uri = uri
+                    if uri.startswith("spotify:ad:"):
+                        touch_spotify_mute(_pactl_set, _live_sink_ids)
+                    handle_uri(
+                        watcher,
+                        uri,
+                        time.time(),
+                        time.sleep,
+                        press_next,
+                        _pactl_set,
+                        _live_sink_ids,
+                    )
+            else:
+                pause = AD_POLL_SLEEP if should_aggressive_poll(watcher, last_mpris_uri) else IDLE_POLL_SLEEP
+                time.sleep(pause)
 
 
 def spotify_still_running():
