@@ -15,8 +15,8 @@ from spotify_ad_watch import (
     catch_up_lines,
     follow_lines,
     handle_uri,
-    mpris_catch_up_if_needed,
-    poll_mpris_if_changed,
+    advance_mpris,
+    mpris_may_press_next,
     press_next,
     read_mpris_track_uri,
     run_child,
@@ -347,67 +347,88 @@ def test_read_mpris_track_uri_uses_playerctl_output():
     assert read_mpris_track_uri(runner=runner) == "spotify:ad:abc"
 
 
-def test_mpris_catch_up_mutes_when_log_left_watcher_on_track():
+def test_mpris_may_press_next_false_when_log_confirms_track():
+    last_log = "spotify:track:12VRlypMnsX09G2iFGVSs5"
+    ad = "spotify:ad:a6de110d"
+    assert mpris_may_press_next(last_log, ad, ad_streak=1) is False
+    assert mpris_may_press_next(last_log, ad, ad_streak=3) is False
+
+
+def test_mpris_may_press_next_after_streak_when_log_says_track():
+    last_log = "spotify:track:12VRlypMnsX09G2iFGVSs5"
+    ad = "spotify:ad:a6de110d"
+    assert mpris_may_press_next(last_log, ad, ad_streak=4) is True
+
+
+def test_mpris_may_press_next_false_when_log_already_has_same_ad():
+    ad = "spotify:ad:a6de110d"
+    assert mpris_may_press_next(ad, ad, ad_streak=99) is False
+
+
+def test_advance_mpris_mutes_without_next_on_first_flash_while_log_is_track():
     watcher = Watcher()
-    catch_up_lines(
-        [
-            "track_uri: spotify:track:12VRlypMnsX09G2iFGVSs5",
-            "ad: no",
-        ],
-        watcher,
-        now=0.0,
-        sleep_fn=lambda _seconds: None,
-        next_fn=lambda: None,
-        set_muted=lambda sink_id, flag: None,
-        sink_ids_fn=lambda: [9],
-    )
     muted = []
     skipped = []
-    mpris_catch_up_if_needed(
+    last_log = "spotify:track:12VRlypMnsX09G2iFGVSs5"
+    last, streak, done = advance_mpris(
         watcher,
+        last_mpris_uri=last_log,
+        last_log_uri=last_log,
+        ad_streak=0,
+        mpris_next_done_for=None,
         read_mpris_fn=lambda: "spotify:ad:a6de110d",
         now=1.0,
         sleep_fn=lambda _seconds: None,
         next_fn=lambda: skipped.append("next"),
         set_muted=lambda sink_id, flag: muted.append(flag),
-        sink_ids_fn=lambda: [9],
-    )
-    assert muted == [True]
-    assert skipped == ["next"]
-
-
-def test_poll_mpris_if_changed_ignores_same_uri():
-    watcher = Watcher()
-    watcher.on_uri("spotify:ad:a6de110d", now=0.0)
-    calls = []
-    last = poll_mpris_if_changed(
-        watcher,
-        "spotify:ad:a6de110d",
-        read_mpris_fn=lambda: "spotify:ad:a6de110d",
-        now=1.0,
-        sleep_fn=lambda _seconds: None,
-        next_fn=lambda: calls.append("next"),
-        set_muted=lambda sink_id, flag: calls.append(flag),
         sink_ids_fn=lambda: [9],
     )
     assert last == "spotify:ad:a6de110d"
-    assert calls == []
+    assert streak == 1
+    assert muted == [True]
+    assert skipped == []
 
 
-def test_poll_mpris_if_changed_reacts_to_new_ad_uri():
+def test_advance_mpris_skips_after_streak_when_log_still_track():
     watcher = Watcher()
-    muted = []
     skipped = []
-    last = poll_mpris_if_changed(
+    last_log = "spotify:track:12VRlypMnsX09G2iFGVSs5"
+    ad = "spotify:ad:f71e6526"
+    _, streak, done = advance_mpris(
         watcher,
-        "spotify:track:12VRlypMnsX09G2iFGVSs5",
-        read_mpris_fn=lambda: "spotify:ad:f71e6526",
+        last_mpris_uri=ad,
+        last_log_uri=last_log,
+        ad_streak=3,
+        mpris_next_done_for=None,
+        read_mpris_fn=lambda: ad,
         now=1.0,
         sleep_fn=lambda _seconds: None,
         next_fn=lambda: skipped.append("next"),
-        set_muted=lambda sink_id, flag: muted.append(flag),
+        set_muted=lambda sink_id, flag: None,
         sink_ids_fn=lambda: [9],
     )
-    assert last == "spotify:ad:f71e6526"
-    assert muted == [True]
+    assert streak == 0
     assert skipped == ["next"]
+    assert done == ad
+
+
+def test_advance_mpris_track_change_does_not_skip():
+    watcher = Watcher()
+    skipped = []
+    new_track = "spotify:track:4ztqlaGIZgiKzCRjHOn0NT"
+    last, streak, done = advance_mpris(
+        watcher,
+        last_mpris_uri="spotify:track:old",
+        last_log_uri=new_track,
+        ad_streak=0,
+        mpris_next_done_for=None,
+        read_mpris_fn=lambda: new_track,
+        now=1.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: skipped.append("next"),
+        set_muted=lambda sink_id, flag: None,
+        sink_ids_fn=lambda: [9],
+    )
+    assert last == new_track
+    assert streak == 0
+    assert skipped == []

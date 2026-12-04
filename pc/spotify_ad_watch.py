@@ -134,6 +134,10 @@ def trackid_from_dbus_metadata(text):
     return None
 
 
+MPRIS_AD_SKIP_AFTER_LOG_TRACK = 4
+MPRIS_AD_SKIP_WITHOUT_LOG_TRACK = 2
+
+
 def read_mpris_track_uri(runner=subprocess.run):
     completed = runner(
         ["playerctl", "-p", "spotify", "metadata", "mpris:trackid"],
@@ -142,9 +146,7 @@ def read_mpris_track_uri(runner=subprocess.run):
         check=False,
     )
     if completed.returncode == 0:
-        uri = uri_from_mpris_line(completed.stdout)
-        if uri:
-            return uri
+        return uri_from_mpris_line(completed.stdout)
     completed = runner(
         [
             "dbus-send",
@@ -165,25 +167,38 @@ def read_mpris_track_uri(runner=subprocess.run):
     return trackid_from_dbus_metadata(completed.stdout)
 
 
-def mpris_catch_up_if_needed(
-    watcher,
-    read_mpris_fn,
-    now,
-    sleep_fn,
-    next_fn,
-    set_muted,
-    sink_ids_fn,
-):
-    uri = read_mpris_fn()
-    if not uri or watcher.armed_uri == uri:
-        return uri
-    handle_uri(watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn)
-    return uri
+def mpris_may_press_next(last_log_uri, mpris_uri, ad_streak):
+    if last_log_uri == mpris_uri:
+        return False
+    if isinstance(last_log_uri, str) and last_log_uri.startswith("spotify:track:"):
+        return ad_streak >= MPRIS_AD_SKIP_AFTER_LOG_TRACK
+    return ad_streak >= MPRIS_AD_SKIP_WITHOUT_LOG_TRACK
 
 
-def poll_mpris_if_changed(
+def _mute_ad_slot(watcher, uri, now, set_muted, sink_ids_fn):
+    decision = watcher.on_uri(uri, now)
+    if decision is not Decision.MUTE:
+        return False
+    for sink_id in sink_ids_fn():
+        set_muted(sink_id, True)
+    return True
+
+
+def _keep_ad_muted(watcher, uri, now, set_muted, sink_ids_fn):
+    if watcher.armed_uri != uri:
+        _mute_ad_slot(watcher, uri, now, set_muted, sink_ids_fn)
+        return
+    if watcher.muted:
+        for sink_id in sink_ids_fn():
+            set_muted(sink_id, True)
+
+
+def advance_mpris(
     watcher,
     last_mpris_uri,
+    last_log_uri,
+    ad_streak,
+    mpris_next_done_for,
     read_mpris_fn,
     now,
     sleep_fn,
@@ -193,10 +208,27 @@ def poll_mpris_if_changed(
 ):
     uri = read_mpris_fn()
     if uri is None:
-        return last_mpris_uri
+        return last_mpris_uri, ad_streak, mpris_next_done_for
+    if uri.startswith("spotify:track:"):
+        if uri != last_mpris_uri:
+            handle_uri(watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn)
+        return uri, 0, None
+    if not uri.startswith("spotify:ad:"):
+        return last_mpris_uri, ad_streak, mpris_next_done_for
     if uri != last_mpris_uri:
-        handle_uri(watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn)
-    return uri
+        ad_streak = 1
+        mpris_next_done_for = None
+    else:
+        ad_streak = ad_streak + 1
+    _keep_ad_muted(watcher, uri, now, set_muted, sink_ids_fn)
+    if (
+        mpris_may_press_next(last_log_uri, uri, ad_streak)
+        and mpris_next_done_for != uri
+    ):
+        next_fn()
+        mpris_next_done_for = uri
+        ad_streak = 0
+    return uri, ad_streak, mpris_next_done_for
 
 
 def flatpak_app_running(ps_text, app_id="com.spotify.Client"):
@@ -368,7 +400,7 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
                 break
             caught.append(line)
         now = time.time()
-        cursor, _last_log_uri = catch_up_lines(
+        cursor, last_log_uri = catch_up_lines(
             caught,
             watcher,
             now,
@@ -377,8 +409,15 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
             _pactl_set,
             _live_sink_ids,
         )
-        last_mpris_uri = mpris_catch_up_if_needed(
+        last_mpris_uri = None
+        ad_streak = 0
+        mpris_next_done_for = None
+        last_mpris_uri, ad_streak, mpris_next_done_for = advance_mpris(
             watcher,
+            last_mpris_uri,
+            last_log_uri,
+            ad_streak,
+            mpris_next_done_for,
             read_mpris_fn,
             now,
             time.sleep,
@@ -391,6 +430,7 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
             if line:
                 uri = cursor.feed(line)
                 if uri:
+                    last_log_uri = uri
                     handle_uri(
                         watcher,
                         uri,
@@ -402,9 +442,12 @@ def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
                     )
             else:
                 time.sleep(0.2)
-            last_mpris_uri = poll_mpris_if_changed(
+            last_mpris_uri, ad_streak, mpris_next_done_for = advance_mpris(
                 watcher,
                 last_mpris_uri,
+                last_log_uri,
+                ad_streak,
+                mpris_next_done_for,
                 read_mpris_fn,
                 time.time(),
                 time.sleep,
