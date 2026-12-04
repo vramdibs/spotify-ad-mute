@@ -1,6 +1,7 @@
 .cursor/
 AGENTS.md
 CLAUDE.md
+docs/ERRORS_REGISTRY.md
 __pycache__/
 *.pyc
 .sdk/
