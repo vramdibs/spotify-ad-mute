@@ -13,6 +13,8 @@
 
 Глушит по паре в журнале `track_uri` + `ad: yes/no` и по MPRIS (`playerctl` или D-Bus). Next вотчер не шлёт; пропуск вручную: `playerctl -p spotify next`. В брейке опрос около 30 ms; фоновый поток снова ставит mute примерно каждые 10 ms и на новые sink-input PipeWire. При рестарте вотчера mute не снимается, пока Flatpak Spotify ещё открыт.
 
+Меняется только флаг mute; уровень громкости sink-input после рекламы не переписывается. Файловый lock в `/run/user/$UID/spotify-ad-watch.lock` держит один процесс вотчера: второй запуск с ярлыка или из `spotify-ad-watch.service` тихо выходит.
+
 Проверка:
 
 - запуск ярлыка, в `ps` есть `spotify_ad_watch.py` и `com.spotify.Client`

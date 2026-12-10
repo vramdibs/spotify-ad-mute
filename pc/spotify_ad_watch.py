@@ -459,13 +459,14 @@ def press_next(runner=subprocess.run):
     )
 
 
-def reapply_unmute(set_muted, sink_ids_fn, sleep_fn):
-    elapsed = 0.0
-    for delay in (0.0, 0.3, 1.0):
-        if delay > elapsed:
-            sleep_fn(delay - elapsed)
-            elapsed = delay
-        for sink_id in sink_ids_fn():
+def reapply_unmute(set_muted, sink_ids_fn, sleep_fn, muted_states_fn=None):
+    if muted_states_fn is None:
+        muted_states_fn = spotify_sink_mute_states
+    for sink_id in sink_ids_fn():
+        set_muted(sink_id, False)
+    sleep_fn(0.5)
+    for sink_id, muted in muted_states_fn():
+        if muted:
             set_muted(sink_id, False)
 
 
@@ -556,16 +557,6 @@ def _pactl_set(sink_id, muted):
         ["pactl", "set-sink-input-mute", str(sink_id), "1" if muted else "0"],
         check=False,
     )
-    if muted:
-        subprocess.run(
-            ["pactl", "set-sink-input-volume", str(sink_id), "0"],
-            check=False,
-        )
-    else:
-        subprocess.run(
-            ["pactl", "set-sink-input-volume", str(sink_id), "100%"],
-            check=False,
-        )
 
 
 def _live_sink_ids():
@@ -719,7 +710,7 @@ def release_mute_if_spotify_stopped(still_running_fn=None):
     release_mute()
 
 
-def main():
+def _run_main_body():
     log_path = str(LOG_PATH)
     proc = subprocess.Popen(session_argv(False, log_path))
     try:
@@ -732,6 +723,16 @@ def main():
         release_mute_if_spotify_stopped()
         if proc.poll() is None:
             proc.wait()
+
+
+def main():
+    lock = acquire_lock()
+    if lock is None:
+        return
+    try:
+        _run_main_body()
+    finally:
+        lock.close()
 
 
 def any_cmdline_has_log():
@@ -763,20 +764,23 @@ def ensure():
     lock = acquire_lock()
     if lock is None:
         return
-    action = ensure_action(spotify_still_running(), any_cmdline_has_log(), True)
-    if action == "relaunch":
-        subprocess.run(["flatpak", "kill", "com.spotify.Client"], check=False)
-        deadline = time.monotonic() + 8
-        while spotify_still_running() and time.monotonic() < deadline:
-            time.sleep(0.2)
-        action = "launch"
-    if action == "follow":
-        try:
-            follow_log(spotify_still_running, LOG_PATH)
-        finally:
-            release_mute_if_spotify_stopped()
-        return
-    main()
+    try:
+        action = ensure_action(spotify_still_running(), any_cmdline_has_log(), True)
+        if action == "relaunch":
+            subprocess.run(["flatpak", "kill", "com.spotify.Client"], check=False)
+            deadline = time.monotonic() + 8
+            while spotify_still_running() and time.monotonic() < deadline:
+                time.sleep(0.2)
+            action = "launch"
+        if action == "follow":
+            try:
+                follow_log(spotify_still_running, LOG_PATH)
+            finally:
+                release_mute_if_spotify_stopped()
+            return
+        _run_main_body()
+    finally:
+        lock.close()
 
 
 if __name__ == "__main__":

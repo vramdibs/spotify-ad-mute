@@ -305,7 +305,7 @@ def test_separate_uri_events_still_unmute():
             sink_ids_fn=lambda: [9],
         )
     assert muted.count(True) >= 2
-    assert muted[-3:] == [False, False, False]
+    assert muted[-2:] == [False, False]
 
 
 def test_reapply_mute_reaches_sink_opened_later():
@@ -324,19 +324,14 @@ def test_reapply_mute_reaches_sink_opened_later():
 
 
 def test_unmute_reaches_sink_opened_later():
-    watcher = Watcher()
-    watcher.on_uri("spotify:ad:a6de110d", now=0.0)
-    watcher.on_uri("spotify:ad:a6de110d", now=1.0)
-    waves = iter([[4], [4], [11], [11]])
+    from spotify_ad_watch import reapply_unmute
+
     cleared = []
-    handle_uri(
-        watcher,
-        "spotify:track:12VRlypMnsX09G2iFGVSs5",
-        now=30.0,
-        sleep_fn=lambda _seconds: None,
-        next_fn=lambda: None,
+    reapply_unmute(
         set_muted=lambda sink_id, flag: cleared.append((sink_id, flag)),
-        sink_ids_fn=lambda: next(waves),
+        sink_ids_fn=lambda: [4],
+        sleep_fn=lambda _seconds: None,
+        muted_states_fn=lambda: [(11, True)],
     )
     assert cleared[0] == (4, False)
     assert (11, False) in cleared
@@ -361,7 +356,7 @@ def test_catch_up_last_track_unmutes_without_replaying_ads():
         sink_ids_fn=lambda: [9],
     )
     assert sent == []
-    assert muted == [False, False, False, False]
+    assert muted == [False, False]
     assert watcher.muted is False
 
 
@@ -529,6 +524,62 @@ def test_advance_mpris_same_track_unmutes_when_still_marked_muted():
     assert last == track
     assert watcher.muted is False
     assert False in cleared
+
+
+def test_pactl_set_mute_only_no_volume_command():
+    import spotify_ad_watch as mod
+
+    calls = []
+    original_run = mod.subprocess.run
+
+    def run_stub(argv, check):
+        calls.append(argv)
+        class Result:
+            returncode = 0
+
+        return Result()
+
+    mod.subprocess.run = run_stub
+    try:
+        mod._pactl_set(7, True)
+        mod._pactl_set(7, False)
+    finally:
+        mod.subprocess.run = original_run
+    assert calls == [
+        ["pactl", "set-sink-input-mute", "7", "1"],
+        ["pactl", "set-sink-input-mute", "7", "0"],
+    ]
+
+
+def test_reapply_unmute_at_most_two_passes():
+    from spotify_ad_watch import reapply_unmute
+
+    sleeps = []
+    cleared = []
+    reapply_unmute(
+        set_muted=lambda sink_id, flag: cleared.append((sink_id, flag)),
+        sink_ids_fn=lambda: [3],
+        sleep_fn=lambda seconds: sleeps.append(seconds),
+        muted_states_fn=lambda: [(5, True)],
+    )
+    assert sleeps == [0.5]
+    assert cleared == [(3, False), (5, False)]
+
+
+def test_main_exits_when_lock_busy():
+    import spotify_ad_watch as mod
+
+    launched = []
+    original_popen = mod.subprocess.Popen
+    original_acquire = mod.acquire_lock
+    mod.subprocess.Popen = lambda *args, **kwargs: launched.append(True)
+    mod.acquire_lock = lambda: None
+    try:
+        mod.main()
+    finally:
+        mod.subprocess.Popen = original_popen
+        mod.acquire_lock = original_acquire
+    assert launched == []
 
 
 def test_release_mute_skipped_while_spotify_still_running():
