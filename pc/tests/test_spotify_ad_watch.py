@@ -526,6 +526,15 @@ def test_advance_mpris_same_track_unmutes_when_still_marked_muted():
     assert False in cleared
 
 
+def test_should_aggressive_poll_ignores_stale_mpris_ad():
+    from spotify_ad_watch import should_aggressive_poll
+
+    watcher = Watcher()
+    watcher.muted = False
+    watcher.in_ad_break = False
+    assert should_aggressive_poll(watcher, "spotify:ad:a6de110d") is False
+
+
 def test_pactl_set_mute_only_no_volume_command():
     import spotify_ad_watch as mod
 

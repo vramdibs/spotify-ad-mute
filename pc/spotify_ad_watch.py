@@ -256,12 +256,9 @@ def ensure_spotify_audible(set_muted, sink_states_fn=spotify_sink_mute_states):
             set_muted(sink_id, False)
 
 
-def should_aggressive_poll(watcher, last_mpris_uri):
-    if watcher.muted or watcher.in_ad_break:
-        return True
-    if isinstance(last_mpris_uri, str) and last_mpris_uri.startswith("spotify:ad:"):
-        return True
-    return False
+def should_aggressive_poll(watcher, last_mpris_uri=None):
+    del last_mpris_uri
+    return watcher.muted or watcher.in_ad_break
 
 
 class MuteEnforcer:
@@ -681,6 +678,8 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
                         _live_sink_ids,
                         enforcer=enforcer,
                     )
+                    if uri.startswith("spotify:track:"):
+                        last_mpris_uri = uri
                     enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
             else:
                 pause = (
@@ -711,6 +710,9 @@ def release_mute_if_spotify_stopped(still_running_fn=None):
 
 
 def _run_main_body():
+    if spotify_still_running():
+        follow_log(spotify_still_running, LOG_PATH)
+        return
     log_path = str(LOG_PATH)
     proc = subprocess.Popen(session_argv(False, log_path))
     try:
