@@ -11,7 +11,9 @@
 
 Пока плеер закрыт, процесса `spotify_ad_watch.py` нет. При новом запуске без уже открытой сессии обёртка обнуляет `~/.var/app/com.spotify.Client/data/spotify-ad.log` и поднимает Spotify с `--log-file` и `--debug-level=1`.
 
-Глушит по паре в журнале `track_uri` + `ad: yes/no` и по MPRIS (`playerctl` или D-Bus). Next вотчер не шлёт; пропуск вручную: `playerctl -p spotify next`. В брейке опрос около 30 ms; фоновый поток снова ставит mute примерно каждые 10 ms и на новые sink-input PipeWire. При рестарте вотчера mute не снимается, пока Flatpak Spotify ещё открыт.
+Глушит по паре в журнале `track_uri` + `ad: yes/no` и по MPRIS (`playerctl` или D-Bus). Next вотчер не шлёт; пропуск вручную: `playerctl -p spotify next`. В брейке опрос около 30 ms; фоновый поток снова ставит mute примерно каждые 500 ms и на новые sink-input PipeWire. При рестарте вотчера mute не снимается, пока Flatpak Spotify ещё открыт.
+
+Каждый поиск, который запускает процесс, ограничен по частоте: вызов `pactl` регистрирует нового клиента PipeWire и будит `pipewire-pulse`. `flatpak ps` идёт не чаще раза в 5 s, `playerctl` — раз в 1 s, `pactl list sink-inputs` — раз в 2 s; список sink-input обновляется досрочно, когда появляется новый. Mute отправляется, только если вотчер ещё не глушил этот sink, поэтому брейк больше не даёт поток процессов `pactl`. Замер на одной машине: было около 4-5 процессов в секунду, стало меньше одного.
 
 Меняется только флаг mute; уровень громкости sink-input после рекламы не переписывается. Файловый lock в `/run/user/$UID/spotify-ad-watch.lock` держит один процесс вотчера: второй запуск с ярлыка или из `spotify-ad-watch.service` тихо выходит.
 

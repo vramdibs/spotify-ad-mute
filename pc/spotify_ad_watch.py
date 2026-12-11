@@ -116,8 +116,41 @@ def decide_after(watcher, uri, now, sleep_fn, read_again_fn):
 LOG_PATH = Path.home() / ".var/app/com.spotify.Client/data/spotify-ad.log"
 AD_POLL_SLEEP = 0.03
 IDLE_POLL_SLEEP = 0.2
-MUTE_ENFORCER_INTERVAL = 0.01
+MUTE_ENFORCER_INTERVAL = 0.5
+ALIVE_CHECK_INTERVAL = 5.0
+MPRIS_POLL_INTERVAL = 1.0
+SINK_IDS_TTL = 2.0
 LOG_TAIL_BYTES = 524_288
+
+
+class TtlCache:
+    """Memoize a zero-argument lookup for at most ttl seconds.
+
+    Every cache miss spawns a subprocess (flatpak ps, playerctl, pactl), and
+    each pactl call registers a new PipeWire client. That churn wakes
+    pipewire-pulse on every loop tick, so lookups are throttled instead of
+    being repeated at the poll rate.
+    """
+
+    def __init__(self, fetch, ttl, clock=time.monotonic):
+        self._fetch = fetch
+        self._ttl = ttl
+        self._clock = clock
+        self._value = None
+        self._stamp = None
+        self._primed = False
+
+    def get(self):
+        now = self._clock()
+        if not self._primed or now - self._stamp >= self._ttl:
+            self._value = self._fetch()
+            self._stamp = now
+            self._primed = True
+        return self._value
+
+    def invalidate(self):
+        self._primed = False
+        self._value = None
 
 
 def spotify_sink_ids(sink_inputs):
@@ -262,14 +295,23 @@ def should_aggressive_poll(watcher, last_mpris_uri=None):
 
 
 class MuteEnforcer:
-    def __init__(self, set_muted, sink_ids_fn, interval=MUTE_ENFORCER_INTERVAL):
+    def __init__(
+        self,
+        set_muted,
+        sink_ids_fn,
+        interval=MUTE_ENFORCER_INTERVAL,
+        on_new_sink_input=None,
+    ):
         self._set_muted = set_muted
         self._sink_ids_fn = sink_ids_fn
         self._interval = interval
+        self._on_new_sink_input = on_new_sink_input
         self._stop = threading.Event()
         self._thread = None
         self._subscribe_thread = None
         self._lock = threading.Lock()
+        self._state_lock = threading.Lock()
+        self._applied = {}
         self._active = False
 
     def sync(self, active):
@@ -308,10 +350,25 @@ class MuteEnforcer:
                 thread.join(timeout=0.4)
         self._stop = threading.Event()
 
+    def apply_mute(self):
+        """Mute each Spotify sink once, skipping ids already muted by us."""
+        for sink_id in self._sink_ids_fn():
+            with self._state_lock:
+                if self._applied.get(sink_id) is True:
+                    continue
+            self._set_muted(sink_id, True)
+            with self._state_lock:
+                self._applied[sink_id] = True
+
+    def clear_state(self):
+        """Forget what we muted, so a later ad re-applies the mute."""
+        with self._state_lock:
+            self._applied.clear()
+
     def _loop(self):
         while not self._stop.is_set():
             if self._active:
-                touch_spotify_mute(self._set_muted, self._sink_ids_fn)
+                self.apply_mute()
             self._stop.wait(self._interval)
 
     def _subscribe_loop(self):
@@ -338,7 +395,9 @@ class MuteEnforcer:
                 if "new" not in lower:
                     continue
                 if "sink-input" in lower or "sink input" in lower:
-                    touch_spotify_mute(self._set_muted, self._sink_ids_fn)
+                    if self._on_new_sink_input is not None:
+                        self._on_new_sink_input()
+                    self.apply_mute()
             if proc is not None:
                 proc.terminate()
                 try:
@@ -347,11 +406,16 @@ class MuteEnforcer:
                     proc.kill()
 
 
-def _keep_ad_muted(watcher, uri, now, set_muted, sink_ids_fn, sleep_fn):
+def _keep_ad_muted(
+    watcher, uri, now, set_muted, sink_ids_fn, sleep_fn, enforcer=None
+):
     del sleep_fn
     if watcher.armed_uri != uri:
         _mute_ad_slot(watcher, uri, now, set_muted, sink_ids_fn)
-    touch_spotify_mute(set_muted, sink_ids_fn)
+    if enforcer is not None:
+        enforcer.apply_mute()
+    else:
+        touch_spotify_mute(set_muted, sink_ids_fn)
 
 
 def advance_mpris(
@@ -391,7 +455,9 @@ def advance_mpris(
             )
         return uri
     if uri.startswith("spotify:ad:"):
-        _keep_ad_muted(watcher, uri, now, set_muted, sink_ids_fn, sleep_fn)
+        _keep_ad_muted(
+            watcher, uri, now, set_muted, sink_ids_fn, sleep_fn, enforcer=enforcer
+        )
         return uri
     return last_mpris_uri
 
@@ -484,11 +550,15 @@ def handle_uri(
         if decision is Decision.UNMUTE:
             if enforcer is not None:
                 enforcer.sync(False)
+                enforcer.clear_state()
             touch_spotify_unmute(set_muted, sink_ids_fn)
             reapply_unmute(set_muted, sink_ids_fn, sleep_fn)
             continue
         if decision is Decision.MUTE:
-            touch_spotify_mute(set_muted, sink_ids_fn)
+            if enforcer is not None:
+                enforcer.apply_mute()
+            else:
+                touch_spotify_mute(set_muted, sink_ids_fn)
             continue
         apply_decision(decision, sink_ids_fn(), set_muted, next_fn)
 
@@ -556,7 +626,7 @@ def _pactl_set(sink_id, muted):
     )
 
 
-def _live_sink_ids():
+def _fetch_live_sink_ids():
     completed = subprocess.run(
         ["pactl", "-f", "json", "list", "sink-inputs"],
         capture_output=True,
@@ -571,8 +641,19 @@ def _live_sink_ids():
     return spotify_sink_ids(payload)
 
 
+_SINK_IDS_CACHE = TtlCache(_fetch_live_sink_ids, SINK_IDS_TTL)
+
+
+def _live_sink_ids():
+    return _SINK_IDS_CACHE.get()
+
+
+def invalidate_sink_ids():
+    _SINK_IDS_CACHE.invalidate()
+
+
 def release_mute():
-    for sink_id in _live_sink_ids():
+    for sink_id in _fetch_live_sink_ids():
         _pactl_set(sink_id, False)
 
 
@@ -598,7 +679,6 @@ def reconcile_watcher_with_mpris(watcher, read_mpris_fn, set_muted, sink_ids_fn,
     uri = read_mpris_fn()
     if isinstance(uri, str) and uri.startswith("spotify:ad:"):
         apply_historical(watcher, uri, set_muted, sink_ids_fn, time.sleep, now)
-        touch_spotify_mute(set_muted, sink_ids_fn)
     elif isinstance(uri, str) and uri.startswith("spotify:track:"):
         apply_historical(watcher, uri, set_muted, sink_ids_fn, time.sleep, now)
     return uri
@@ -606,9 +686,13 @@ def reconcile_watcher_with_mpris(watcher, read_mpris_fn, set_muted, sink_ids_fn,
 
 def follow_log(still_running, log_path, read_mpris_fn=read_mpris_track_uri):
     watcher = Watcher()
-    enforcer = MuteEnforcer(_pactl_set, _live_sink_ids)
+    enforcer = MuteEnforcer(
+        _pactl_set, _live_sink_ids, on_new_sink_input=invalidate_sink_ids
+    )
+    mpris_fn = TtlCache(read_mpris_fn, MPRIS_POLL_INTERVAL).get
+    alive_fn = cached_still_running
     try:
-        _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn)
+        _follow_log_loop(watcher, enforcer, alive_fn, log_path, mpris_fn)
     finally:
         enforcer.shutdown()
 
@@ -656,18 +740,10 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
                 enforcer=enforcer,
             )
             enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
-            if should_aggressive_poll(watcher, last_mpris_uri):
-                touch_spotify_mute(_pactl_set, _live_sink_ids)
-            elif isinstance(last_mpris_uri, str) and last_mpris_uri.startswith(
-                "spotify:track:"
-            ):
-                ensure_spotify_audible(_pactl_set)
             line = handle.readline()
             if line:
                 uri = cursor.feed(line)
                 if uri:
-                    if uri.startswith("spotify:ad:"):
-                        touch_spotify_mute(_pactl_set, _live_sink_ids)
                     handle_uri(
                         watcher,
                         uri,
@@ -680,6 +756,7 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
                     )
                     if uri.startswith("spotify:track:"):
                         last_mpris_uri = uri
+                        ensure_spotify_audible(_pactl_set)
                     enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
             else:
                 pause = (
@@ -698,6 +775,17 @@ def spotify_still_running():
         check=False,
     )
     return flatpak_app_running(completed.stdout or "")
+
+
+_ALIVE_CACHE = TtlCache(spotify_still_running, ALIVE_CHECK_INTERVAL)
+
+
+def cached_still_running():
+    return _ALIVE_CACHE.get()
+
+
+def invalidate_alive():
+    _ALIVE_CACHE.invalidate()
 
 
 def release_mute_if_spotify_stopped(still_running_fn=None):

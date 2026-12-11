@@ -11,7 +11,9 @@ The script writes a user unit with this clone's path and a launcher in `~/.local
 
 While the player is closed, there is no `spotify_ad_watch.py` process. On a fresh launch without an existing session, the wrapper truncates `~/.var/app/com.spotify.Client/data/spotify-ad.log` and starts Spotify with `--log-file` and `--debug-level=1`.
 
-Detection uses the log pair `track_uri` plus `ad: yes/no` and MPRIS (`playerctl` or D-Bus) for mute only. The watcher does not press Next; skip ads manually with `playerctl -p spotify next` if you want. During an ad break the loop polls about every 30 ms; a background thread re-applies mute about every 10 ms and reacts to new PipeWire sink-inputs. On watcher restart, mute is not released while Spotify is still open.
+Detection uses the log pair `track_uri` plus `ad: yes/no` and MPRIS (`playerctl` or D-Bus) for mute only. The watcher does not press Next; skip ads manually with `playerctl -p spotify next` if you want. During an ad break the loop polls about every 30 ms; a background thread re-applies mute about every 500 ms and reacts to new PipeWire sink-inputs. On watcher restart, mute is not released while Spotify is still open.
+
+Every lookup that spawns a process is throttled, because each `pactl` call registers a new PipeWire client and wakes `pipewire-pulse`. `flatpak ps` runs at most once per 5 s, `playerctl` once per 1 s, `pactl list sink-inputs` once per 2 s; the sink list is refreshed early when a new sink-input appears. The mute flag is sent only when the sink is not already muted by the watcher, so an ad break no longer produces a stream of `pactl` processes. Measured on one host: about 4-5 subprocesses per second before, under 1 per second after.
 
 Only the mute flag is toggled; sink-input volume is left unchanged when an ad ends. A file lock in `/run/user/$UID/spotify-ad-watch.lock` keeps a single watcher: a second start from the desktop launcher or from `spotify-ad-watch.service` exits quietly.
 

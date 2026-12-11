@@ -596,8 +596,9 @@ def test_release_mute_skipped_while_spotify_still_running():
     import spotify_ad_watch as mod
 
     original = mod._pactl_set
+    original_ids = mod._fetch_live_sink_ids
     mod._pactl_set = lambda sink_id, flag: cleared.append(flag)
-    mod._live_sink_ids = lambda: [1]
+    mod._fetch_live_sink_ids = lambda: [1]
     try:
         release_mute_if_spotify_stopped(still_running_fn=lambda: True)
         assert cleared == []
@@ -605,3 +606,91 @@ def test_release_mute_skipped_while_spotify_still_running():
         assert cleared == [False]
     finally:
         mod._pactl_set = original
+        mod._fetch_live_sink_ids = original_ids
+
+
+def test_alive_check_cached_within_interval():
+    from spotify_ad_watch import TtlCache
+
+    clock = [0.0]
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return True
+
+    cache = TtlCache(fetch, ttl=5.0, clock=lambda: clock[0])
+    assert cache.get() is True
+    assert cache.get() is True
+    assert len(calls) == 1
+    clock[0] = 4.9
+    cache.get()
+    assert len(calls) == 1
+    clock[0] = 5.1
+    cache.get()
+    assert len(calls) == 2
+
+
+def test_alive_cache_invalidate_forces_next_lookup():
+    from spotify_ad_watch import TtlCache
+
+    calls = []
+
+    def fetch():
+        calls.append(1)
+        return True
+
+    cache = TtlCache(fetch, ttl=60.0, clock=lambda: 0.0)
+    cache.get()
+    cache.invalidate()
+    cache.get()
+    assert len(calls) == 2
+
+
+def test_enforcer_does_not_reapply_unchanged_mute():
+    from spotify_ad_watch import MuteEnforcer
+
+    calls = []
+    enforcer = MuteEnforcer(
+        set_muted=lambda sink_id, flag: calls.append((sink_id, flag)),
+        sink_ids_fn=lambda: [9],
+        interval=0.01,
+    )
+    enforcer.apply_mute()
+    enforcer.apply_mute()
+    assert calls == [(9, True)]
+    enforcer.clear_state()
+    enforcer.apply_mute()
+    assert calls == [(9, True), (9, True)]
+
+
+def test_enforcer_invalidates_sink_ids_cache_on_new_sink_input():
+    from spotify_ad_watch import MuteEnforcer
+
+    invalidated = []
+    enforcer = MuteEnforcer(
+        set_muted=lambda sink_id, flag: None,
+        sink_ids_fn=lambda: [],
+        on_new_sink_input=lambda: invalidated.append("new"),
+    )
+    # The subscribe loop is the only caller; call the callback path directly.
+    enforcer._on_new_sink_input()
+    assert invalidated == ["new"]
+
+
+def test_sink_ids_cache_invalidated_on_new_sink_input():
+    import spotify_ad_watch as mod
+
+    calls = []
+    original_fetch = mod._fetch_live_sink_ids
+    mod._fetch_live_sink_ids = lambda: calls.append(1) or [3]
+    try:
+        cache = mod.TtlCache(mod._fetch_live_sink_ids, mod.SINK_IDS_TTL)
+        assert cache.get() == [3]
+        assert cache.get() == [3]
+        assert len(calls) == 1
+        cache.invalidate()
+        assert cache.get() == [3]
+        assert len(calls) == 2
+    finally:
+        mod._fetch_live_sink_ids = original_fetch

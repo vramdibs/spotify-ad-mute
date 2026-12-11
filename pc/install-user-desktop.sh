@@ -14,6 +14,9 @@ cp "$ROOT/systemd/spotify-ad-watch.path" "$UNIT_DIR/spotify-ad-watch.path"
 cat > "$UNIT_DIR/spotify-ad-watch.service" <<EOF
 [Unit]
 Description=Spotify ad mute while the Flatpak is open
+# The wrapper exits at once when another instance holds the lock, and systemd
+# counts such quick exits as a failure loop. The lock is the real guard.
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
