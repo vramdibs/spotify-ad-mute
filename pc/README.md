@@ -17,6 +17,8 @@ Every lookup that spawns a process is throttled, because each `pactl` call regis
 
 Only the mute flag is toggled; sink-input volume is left unchanged when an ad ends. A file lock in `/run/user/$UID/spotify-ad-watch.lock` keeps a single watcher: a second start from the desktop launcher or from `spotify-ad-watch.service` exits quietly.
 
+Video mode stops the music renderer and opens a second Flatpak stream (`application.name=Chromium`, `pipewire.access.portal.app_id=com.spotify.Client`). That stream can appear at volume 0%. The watcher treats portal streams as Spotify, and on `switched-to-video` in the log it unmutes them and raises a zero volume to 100%. A non-zero level after an ad is still left as it is.
+
 Check:
 
 - start the launcher; `ps` shows `spotify_ad_watch.py` and `com.spotify.Client`
@@ -24,3 +26,4 @@ Check:
 - on `spotify:ad:` the Spotify sound goes away and another application's sound stays
 - on `spotify:track:` the Spotify sound comes back
 - an Advertisement card in the feed during a normal track leaves the volume unchanged
+- switch the same track to Video: sound stays, without a manual `pactl` volume change

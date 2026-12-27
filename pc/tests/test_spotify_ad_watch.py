@@ -156,6 +156,40 @@ def test_sink_ids_match_pipewire_node_name_without_binary():
     assert spotify_sink_ids(rows) == [99]
 
 
+def test_sink_ids_match_flatpak_portal_chromium_video():
+    rows = [
+        {
+            "index": 21,
+            "properties": {
+                "application.name": "Chromium",
+                "media.name": "Playback",
+                "pipewire.access.portal.app_id": "com.spotify.Client",
+            },
+        },
+    ]
+    assert spotify_sink_ids(rows) == [21]
+
+
+def test_sink_ids_ignore_chromium_without_spotify_portal():
+    rows = [
+        {
+            "index": 8,
+            "properties": {
+                "application.name": "Chromium",
+                "media.name": "Playback",
+            },
+        },
+        {
+            "index": 9,
+            "properties": {
+                "application.name": "Chromium",
+                "pipewire.access.portal.app_id": "org.chromium.Chromium",
+            },
+        },
+    ]
+    assert spotify_sink_ids(rows) == []
+
+
 def test_argv_without_log_has_no_debug_flag():
     argv = build_spotify_argv(False, "/tmp/spotify-ad.log")
     assert argv == ["flatpak", "run", "com.spotify.Client"]
@@ -337,7 +371,10 @@ def test_unmute_reaches_sink_opened_later():
     assert (11, False) in cleared
 
 
-def test_catch_up_last_track_unmutes_without_replaying_ads():
+def test_catch_up_last_track_unmutes_without_replaying_ads(monkeypatch):
+    import spotify_ad_watch as mod
+
+    monkeypatch.setattr(mod, "spotify_sink_mute_states", lambda sink_inputs=None: [])
     watcher = Watcher()
     muted = []
     sent = []
@@ -533,6 +570,234 @@ def test_should_aggressive_poll_ignores_stale_mpris_ad():
     watcher.muted = False
     watcher.in_ad_break = False
     assert should_aggressive_poll(watcher, "spotify:ad:a6de110d") is False
+
+
+def test_sink_input_volume_is_zero_for_silent_channels():
+    from spotify_ad_watch import sink_input_volume_is_zero
+
+    silent = {
+        "volume": {
+            "front-left": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+            "front-right": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+        }
+    }
+    audible = {
+        "volume": {
+            "front-left": {"value": 65536, "value_percent": "100%", "db": "0.00 dB"},
+            "front-right": {"value": 65536, "value_percent": "100%", "db": "0.00 dB"},
+        }
+    }
+    assert sink_input_volume_is_zero(silent) is True
+    assert sink_input_volume_is_zero(audible) is False
+
+
+def test_restore_zero_volume_only_for_silent_spotify_flatpak_sink():
+    from spotify_ad_watch import restore_zero_volume_spotify_sinks
+
+    raised = []
+    rows = [
+        {
+            "index": 21,
+            "mute": False,
+            "volume": {
+                "aux0": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                "aux1": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+            },
+            "properties": {
+                "application.name": "Chromium",
+                "pipewire.access.portal.app_id": "com.spotify.Client",
+            },
+        },
+        {
+            "index": 9,
+            "mute": False,
+            "volume": {
+                "front-left": {"value": 40000, "value_percent": "61%", "db": "-12.00 dB"},
+                "front-right": {"value": 40000, "value_percent": "61%", "db": "-12.00 dB"},
+            },
+            "properties": {"application.name": "Spotify"},
+        },
+        {
+            "index": 3,
+            "mute": False,
+            "volume": {
+                "front-left": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+            },
+            "properties": {"application.name": "Firefox"},
+        },
+    ]
+    restore_zero_volume_spotify_sinks(
+        sink_inputs=rows,
+        set_volume=lambda sink_id, percent: raised.append((sink_id, percent)),
+    )
+    assert raised == [(21, "100%")]
+
+
+def test_video_switch_line_detected():
+    from spotify_ad_watch import is_video_switch_line
+
+    assert is_video_switch_line(
+        "19:46:53.295 I [f:1115                          ]     reason_end: switched-to-video"
+    )
+    assert is_video_switch_line(
+        "19:46:53.295 I [f:330                           ]   advance reason: SwitchedToVideo"
+    )
+    assert is_video_switch_line("track_uri: spotify:track:abc") is False
+
+
+def test_video_switch_restores_audible_and_retries_after_sink_appears():
+    from spotify_ad_watch import handle_video_switch
+
+    watcher = Watcher()
+    muted = []
+    raised = []
+    sleeps = []
+    invalidated = []
+    waves = [
+        [],
+        [
+            {
+                "index": 21,
+                "mute": True,
+                "volume": {
+                    "aux0": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                    "aux1": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                },
+                "properties": {
+                    "application.name": "Chromium",
+                    "pipewire.access.portal.app_id": "com.spotify.Client",
+                },
+            }
+        ],
+    ]
+
+    def sink_inputs_fn():
+        return waves.pop(0) if waves else [
+            {
+                "index": 21,
+                "mute": False,
+                "volume": {
+                    "aux0": {"value": 65536, "value_percent": "100%", "db": "0.00 dB"},
+                    "aux1": {"value": 65536, "value_percent": "100%", "db": "0.00 dB"},
+                },
+                "properties": {
+                    "application.name": "Chromium",
+                    "pipewire.access.portal.app_id": "com.spotify.Client",
+                },
+            }
+        ]
+
+    handle_video_switch(
+        watcher,
+        last_mpris_uri="spotify:track:abc",
+        set_muted=lambda sink_id, flag: muted.append((sink_id, flag)),
+        sink_inputs_fn=sink_inputs_fn,
+        sleep_fn=lambda seconds: sleeps.append(seconds),
+        set_volume=lambda sink_id, percent: raised.append((sink_id, percent)),
+        invalidate_fn=lambda: invalidated.append("sinks"),
+        enforcer=None,
+    )
+    assert watcher.muted is False
+    assert watcher.in_ad_break is False
+    assert (21, False) in muted
+    assert (21, "100%") in raised
+    assert sleeps == [0.5]
+    assert invalidated == ["sinks"]
+
+
+def test_video_switch_skipped_during_ad():
+    from spotify_ad_watch import handle_video_switch
+
+    watcher = Watcher()
+    watcher.on_uri("spotify:ad:a6de110d", now=0.0)
+    muted = []
+    raised = []
+    handle_video_switch(
+        watcher,
+        last_mpris_uri="spotify:ad:a6de110d",
+        set_muted=lambda sink_id, flag: muted.append((sink_id, flag)),
+        sink_inputs_fn=lambda: [
+            {
+                "index": 21,
+                "mute": True,
+                "volume": {
+                    "aux0": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                },
+                "properties": {
+                    "pipewire.access.portal.app_id": "com.spotify.Client",
+                },
+            }
+        ],
+        sleep_fn=lambda _seconds: None,
+        set_volume=lambda sink_id, percent: raised.append((sink_id, percent)),
+        invalidate_fn=lambda: None,
+        enforcer=None,
+    )
+    assert muted == []
+    assert raised == []
+    assert watcher.muted is True
+
+
+def test_follow_lines_video_switch_restores_volume():
+    from spotify_ad_watch import follow_lines
+
+    muted = []
+    raised = []
+    follow_lines(
+        [
+            "spotify:track:12VRlypMnsX09G2iFGVSs5",
+            "19:46:53.295 I     reason_end: switched-to-video",
+        ],
+        now_fn=lambda: 0.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: None,
+        set_muted=lambda sink_id, flag: muted.append((sink_id, flag)),
+        sink_ids_fn=lambda: [21],
+        sink_inputs_fn=lambda: [
+            {
+                "index": 21,
+                "mute": True,
+                "volume": {
+                    "aux0": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                },
+                "properties": {
+                    "application.name": "Chromium",
+                    "pipewire.access.portal.app_id": "com.spotify.Client",
+                },
+            }
+        ],
+        set_volume=lambda sink_id, percent: raised.append((sink_id, percent)),
+    )
+    assert (21, False) in muted
+    assert (21, "100%") in raised
+
+
+def test_ensure_spotify_audible_unmutes_without_raising_nonzero_volume():
+    from spotify_ad_watch import ensure_spotify_audible
+
+    muted = []
+    raised = []
+    ensure_spotify_audible(
+        set_muted=lambda sink_id, flag: muted.append((sink_id, flag)),
+        sink_states_fn=lambda: [(9, True)],
+        sink_inputs_fn=lambda: [
+            {
+                "index": 9,
+                "mute": True,
+                "volume": {
+                    "front-left": {
+                        "value": 40000,
+                        "value_percent": "61%",
+                        "db": "-12.00 dB",
+                    },
+                },
+                "properties": {"application.name": "Spotify"},
+            }
+        ],
+        set_volume=lambda sink_id, percent: raised.append((sink_id, percent)),
+    )
+    assert muted == [(9, False)]
+    assert raised == []
 
 
 def test_pactl_set_mute_only_no_volume_command():

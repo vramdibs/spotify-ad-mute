@@ -95,6 +95,13 @@ class LogCursor:
         return None
 
 
+def is_video_switch_line(line):
+    if not line:
+        return False
+    compact = line.lower().replace("-", "").replace("_", "")
+    return "switchedtovideo" in compact
+
+
 def ad_flag(line):
     lower = line.lower()
     if "ad: yes" in lower or "ad: true" in lower:
@@ -153,6 +160,9 @@ class TtlCache:
         self._value = None
 
 
+SPOTIFY_FLATPAK_APP_ID = "com.spotify.Client"
+
+
 def spotify_sink_ids(sink_inputs):
     found = []
     for item in sink_inputs:
@@ -161,11 +171,13 @@ def spotify_sink_ids(sink_inputs):
         name = props.get("application.name", "")
         node = props.get("node.name", "")
         media = props.get("media.name", "")
+        portal = props.get("pipewire.access.portal.app_id", "")
         if (
             binary == "spotify"
             or name == "Spotify"
             or node == "spotify"
             or media == "Spotify"
+            or portal == SPOTIFY_FLATPAK_APP_ID
         ):
             found.append(int(item["index"]))
     return found
@@ -283,10 +295,60 @@ def spotify_sink_mute_states(sink_inputs=None):
     return states
 
 
-def ensure_spotify_audible(set_muted, sink_states_fn=spotify_sink_mute_states):
+def sink_input_volume_is_zero(item):
+    volume = item.get("volume")
+    if not isinstance(volume, dict) or not volume:
+        return False
+    for channel in volume.values():
+        if isinstance(channel, dict):
+            value = channel.get("value")
+            percent = str(channel.get("value_percent") or "").strip()
+            if value not in (0, "0") and percent not in ("0%", "0"):
+                return False
+        elif channel not in (0, "0", 0.0):
+            return False
+    return True
+
+
+def _pactl_set_volume(sink_id, percent):
+    subprocess.run(
+        ["pactl", "set-sink-input-volume", str(sink_id), str(percent)],
+        check=False,
+    )
+
+
+def restore_zero_volume_spotify_sinks(sink_inputs=None, set_volume=None):
+    if sink_inputs is None:
+        sink_inputs = _fetch_live_sink_inputs()
+    if set_volume is None:
+        set_volume = _pactl_set_volume
+    ids = set(spotify_sink_ids(sink_inputs))
+    for item in sink_inputs:
+        try:
+            sink_id = int(item.get("index", -1))
+        except (TypeError, ValueError):
+            continue
+        if sink_id not in ids:
+            continue
+        if sink_input_volume_is_zero(item):
+            set_volume(sink_id, "100%")
+
+
+def ensure_spotify_audible(
+    set_muted,
+    sink_states_fn=spotify_sink_mute_states,
+    sink_inputs_fn=None,
+    set_volume=None,
+):
     for sink_id, muted in sink_states_fn():
         if muted:
             set_muted(sink_id, False)
+    if sink_inputs_fn is None:
+        restore_zero_volume_spotify_sinks(set_volume=set_volume)
+    else:
+        restore_zero_volume_spotify_sinks(
+            sink_inputs=sink_inputs_fn(), set_volume=set_volume
+        )
 
 
 def should_aggressive_poll(watcher, last_mpris_uri=None):
@@ -543,6 +605,46 @@ def reapply_mute(set_muted, sink_ids_fn, sleep_fn):
             set_muted(sink_id, True)
 
 
+def handle_video_switch(
+    watcher,
+    last_mpris_uri,
+    set_muted,
+    sink_inputs_fn,
+    sleep_fn,
+    set_volume=None,
+    invalidate_fn=None,
+    enforcer=None,
+):
+    if watcher.muted or watcher.in_ad_break:
+        return
+    if isinstance(last_mpris_uri, str) and last_mpris_uri.startswith("spotify:ad:"):
+        return
+    if isinstance(last_mpris_uri, str) and last_mpris_uri.startswith("spotify:track:"):
+        watcher.muted = False
+        watcher.mute_applied = False
+        watcher.in_ad_break = False
+        watcher.armed_uri = None
+        watcher.arm_at = None
+    if enforcer is not None:
+        enforcer.sync(False)
+        enforcer.clear_state()
+
+    def restore():
+        inputs = sink_inputs_fn()
+        ensure_spotify_audible(
+            set_muted,
+            sink_states_fn=lambda: spotify_sink_mute_states(inputs),
+            sink_inputs_fn=lambda: inputs,
+            set_volume=set_volume,
+        )
+
+    restore()
+    if invalidate_fn is not None:
+        invalidate_fn()
+    sleep_fn(0.5)
+    restore()
+
+
 def handle_uri(
     watcher, uri, now, sleep_fn, next_fn, set_muted, sink_ids_fn, enforcer=None
 ):
@@ -595,10 +697,30 @@ def catch_up_lines(lines, watcher, now, sleep_fn, next_fn, set_muted, sink_ids_f
     return cursor, last
 
 
-def follow_lines(lines, now_fn, sleep_fn, next_fn, set_muted, sink_ids_fn):
+def follow_lines(
+    lines,
+    now_fn,
+    sleep_fn,
+    next_fn,
+    set_muted,
+    sink_ids_fn,
+    sink_inputs_fn=None,
+    set_volume=None,
+):
     watcher = Watcher()
     cursor = LogCursor()
+    last_mpris_uri = None
     for line in lines:
+        if is_video_switch_line(line):
+            handle_video_switch(
+                watcher,
+                last_mpris_uri=last_mpris_uri,
+                set_muted=set_muted,
+                sink_inputs_fn=sink_inputs_fn or (lambda: []),
+                sleep_fn=sleep_fn,
+                set_volume=set_volume,
+            )
+            continue
         uri = uri_from_mpris_line(line)
         if uri is None and "ad:" not in line and "track_uri:" not in line:
             continue
@@ -607,6 +729,7 @@ def follow_lines(lines, now_fn, sleep_fn, next_fn, set_muted, sink_ids_fn):
         if not uri:
             continue
         handle_uri(watcher, uri, now_fn(), sleep_fn, next_fn, set_muted, sink_ids_fn)
+        last_mpris_uri = uri
 
 
 def first_mpris_uri(lines, elapsed_fn):
@@ -626,7 +749,7 @@ def _pactl_set(sink_id, muted):
     )
 
 
-def _fetch_live_sink_ids():
+def _fetch_live_sink_inputs():
     completed = subprocess.run(
         ["pactl", "-f", "json", "list", "sink-inputs"],
         capture_output=True,
@@ -638,7 +761,11 @@ def _fetch_live_sink_ids():
     payload = json.loads(completed.stdout)
     if isinstance(payload, dict):
         payload = payload.get("sink_inputs") or payload.get("sink-inputs") or []
-    return spotify_sink_ids(payload)
+    return payload
+
+
+def _fetch_live_sink_ids():
+    return spotify_sink_ids(_fetch_live_sink_inputs())
 
 
 _SINK_IDS_CACHE = TtlCache(_fetch_live_sink_ids, SINK_IDS_TTL)
@@ -712,6 +839,17 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
     last_mpris_uri = reconcile_watcher_with_mpris(
         watcher, read_mpris_fn, _pactl_set, _live_sink_ids, time.time()
     )
+    if any(is_video_switch_line(line) for line in tail):
+        handle_video_switch(
+            watcher,
+            last_mpris_uri=last_mpris_uri,
+            set_muted=_pactl_set,
+            sink_inputs_fn=_fetch_live_sink_inputs,
+            sleep_fn=time.sleep,
+            set_volume=_pactl_set_volume,
+            invalidate_fn=invalidate_sink_ids,
+            enforcer=enforcer,
+        )
     enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
     last_mpris_uri = advance_mpris(
         watcher,
@@ -742,6 +880,19 @@ def _follow_log_loop(watcher, enforcer, still_running, log_path, read_mpris_fn):
             enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
             line = handle.readline()
             if line:
+                if is_video_switch_line(line):
+                    handle_video_switch(
+                        watcher,
+                        last_mpris_uri=last_mpris_uri,
+                        set_muted=_pactl_set,
+                        sink_inputs_fn=_fetch_live_sink_inputs,
+                        sleep_fn=time.sleep,
+                        set_volume=_pactl_set_volume,
+                        invalidate_fn=invalidate_sink_ids,
+                        enforcer=enforcer,
+                    )
+                    enforcer.sync(should_aggressive_poll(watcher, last_mpris_uri))
+                    continue
                 uri = cursor.feed(line)
                 if uri:
                     handle_uri(
