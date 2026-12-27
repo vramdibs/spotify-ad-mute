@@ -17,7 +17,7 @@ Every lookup that spawns a process is throttled, because each `pactl` call regis
 
 Only the mute flag is toggled; sink-input volume is left unchanged when an ad ends. A file lock in `/run/user/$UID/spotify-ad-watch.lock` keeps a single watcher: a second start from the desktop launcher or from `spotify-ad-watch.service` exits quietly.
 
-Video mode stops the music renderer and opens a second Flatpak stream (`application.name=Chromium`, `pipewire.access.portal.app_id=com.spotify.Client`). That stream can appear at volume 0%. The watcher treats portal streams as Spotify, and on `switched-to-video` in the log it unmutes them and raises a zero volume to 100%. A non-zero level after an ad is still left as it is.
+Video mode stops the music renderer and opens a second Flatpak stream (`application.name=Chromium`, `pipewire.access.portal.app_id=com.spotify.Client`). That stream can appear at volume 0%. The watcher treats portal streams as Spotify. On `switched-to-video`, `song_videos`, or `CosmosTrackPlayer - start` in the log it unmutes them and raises a zero volume to 100%. A non-zero level after an ad is still left as it is.
 
 Check:
 

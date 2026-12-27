@@ -98,8 +98,15 @@ class LogCursor:
 def is_video_switch_line(line):
     if not line:
         return False
-    compact = line.lower().replace("-", "").replace("_", "")
-    return "switchedtovideo" in compact
+    lower = line.lower()
+    compact = lower.replace("-", "").replace("_", "")
+    if "switchedtovideo" in compact:
+        return True
+    if "songvideos" in compact:
+        return True
+    if "cosmostrackplayer" in compact and "start command" in lower:
+        return True
+    return False
 
 
 def ad_flag(line):

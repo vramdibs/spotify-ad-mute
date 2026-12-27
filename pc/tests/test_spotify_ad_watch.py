@@ -642,7 +642,19 @@ def test_video_switch_line_detected():
     assert is_video_switch_line(
         "19:46:53.295 I [f:330                           ]   advance reason: SwitchedToVideo"
     )
+    assert is_video_switch_line(
+        "20:05:51.005 I [f:251                           ] CosmosTrackPlayer - start command recieved"
+    )
+    assert is_video_switch_line(
+        "20:05:50.846 I [f:331                           ]   feature: song_videos"
+    )
+    assert is_video_switch_line(
+        "20:05:50.846 I [f:1114                          ]     source_end: song_videos"
+    )
     assert is_video_switch_line("track_uri: spotify:track:abc") is False
+    assert is_video_switch_line(
+        "19:49:33.135 I [f:259                           ] CosmosTrackPlayer - stop command recieved"
+    ) is False
 
 
 def test_video_switch_restores_audible_and_retries_after_sink_appears():
@@ -736,6 +748,40 @@ def test_video_switch_skipped_during_ad():
     assert muted == []
     assert raised == []
     assert watcher.muted is True
+
+
+def test_follow_lines_cosmos_video_start_restores_volume():
+    from spotify_ad_watch import follow_lines
+
+    muted = []
+    raised = []
+    follow_lines(
+        [
+            "spotify:track:4qg5zN9wjG2LwaTuNE4yaC",
+            "20:05:51.005 I CosmosTrackPlayer - start command recieved",
+        ],
+        now_fn=lambda: 0.0,
+        sleep_fn=lambda _seconds: None,
+        next_fn=lambda: None,
+        set_muted=lambda sink_id, flag: muted.append((sink_id, flag)),
+        sink_ids_fn=lambda: [21],
+        sink_inputs_fn=lambda: [
+            {
+                "index": 21,
+                "mute": False,
+                "volume": {
+                    "front-left": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                    "front-right": {"value": 0, "value_percent": "0%", "db": "-inf dB"},
+                },
+                "properties": {
+                    "application.name": "Chromium",
+                    "pipewire.access.portal.app_id": "com.spotify.Client",
+                },
+            }
+        ],
+        set_volume=lambda sink_id, percent: raised.append((sink_id, percent)),
+    )
+    assert (21, "100%") in raised
 
 
 def test_follow_lines_video_switch_restores_volume():

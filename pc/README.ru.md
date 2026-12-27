@@ -17,7 +17,7 @@
 
 Меняется только флаг mute; уровень громкости sink-input после рекламы не переписывается. Файловый lock в `/run/user/$UID/spotify-ad-watch.lock` держит один процесс вотчера: второй запуск с ярлыка или из `spotify-ad-watch.service` тихо выходит.
 
-Режим Video останавливает музыкальный renderer и открывает второй поток Flatpak (`application.name=Chromium`, `pipewire.access.portal.app_id=com.spotify.Client`). Этот поток может появиться с громкостью 0%. Вотчер считает portal-потоки Spotify и по строке `switched-to-video` в журнале снимает mute и поднимает нулевую громкость до 100%. Ненулевой уровень после рекламы по-прежнему не трогается.
+Режим Video останавливает музыкальный renderer и открывает второй поток Flatpak (`application.name=Chromium`, `pipewire.access.portal.app_id=com.spotify.Client`). Этот поток может появиться с громкостью 0%. Вотчер считает portal-потоки Spotify. По строкам `switched-to-video`, `song_videos` или `CosmosTrackPlayer - start` в журнале снимает mute и поднимает нулевую громкость до 100%. Ненулевой уровень после рекламы по-прежнему не трогается.
 
 Проверка:
 
