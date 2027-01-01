@@ -5,18 +5,64 @@ import android.app.Notification
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 
+private const val RESTORE_DEBOUNCE_MS = 400L
+
 class WindowPolicy {
     private val volume = BreakVolume()
+    private var lastSession = ""
+    private var restoredAt: Long? = null
 
     fun onWindowText(text: String, nowMs: Long, spotifyInFront: Boolean, currentVolume: Int): BreakAction {
         if (!spotifyInFront) {
             return BreakAction.NONE
         }
-        return volume.onSample(AdBreak.isPlayerBreak(text), nowMs, currentVolume)
+        if (holdingRestore(nowMs) && AdBreak.isActivePlaybackBreak(text)) {
+            return BreakAction.NONE
+        }
+        return remember(volume.onSample(AdBreak.isActivePlaybackBreak(text), nowMs, currentVolume), nowMs)
     }
 
     fun onPlaybackText(text: String, nowMs: Long, currentVolume: Int): BreakAction {
-        return volume.onSample(AdBreak.isPlaybackNotice(text), nowMs, currentVolume)
+        return onNoticeAndSession(text, "", nowMs, currentVolume)
+    }
+
+    fun onNoticeAndSession(
+        notice: String,
+        session: String,
+        nowMs: Long,
+        currentVolume: Int
+    ): BreakAction {
+        val noticeAd = notice.isNotEmpty() && AdBreak.isActivePlaybackBreak(notice)
+        val sessionBreak = session.isNotEmpty() &&
+            (AdBreak.isActivePlaybackBreak(session) || AdBreak.hasAdLabel(session))
+        val sessionSong = session.isNotEmpty() && !AdBreak.hasAdLabel(session)
+        val sessionChangedToSong = sessionSong && session != lastSession
+        if (volume.isHolding() && sessionChangedToSong) {
+            lastSession = session
+            return remember(volume.onSample(false, nowMs, currentVolume), nowMs)
+        }
+        if (holdingRestore(nowMs) && noticeAd && !sessionBreak) {
+            if (session.isNotEmpty()) {
+                lastSession = session
+            }
+            return BreakAction.NONE
+        }
+        if (session.isNotEmpty()) {
+            lastSession = session
+        }
+        return remember(volume.onSample(noticeAd || sessionBreak, nowMs, currentVolume), nowMs)
+    }
+
+    private fun holdingRestore(nowMs: Long): Boolean {
+        val at = restoredAt ?: return false
+        return nowMs - at < RESTORE_DEBOUNCE_MS
+    }
+
+    private fun remember(action: BreakAction, nowMs: Long): BreakAction {
+        if (action == BreakAction.RESTORE) {
+            restoredAt = nowMs
+        }
+        return action
     }
 
     fun apply(action: BreakAction, currentVolume: Int, writer: (Int) -> Unit) {
@@ -73,13 +119,13 @@ class SpotifyAdService : AccessibilityService() {
 
     private fun isBreakEvent(event: AccessibilityEvent): Boolean {
         if (event.eventType == AccessibilityEvent.TYPE_NOTIFICATION_STATE_CHANGED) {
-            return AdBreak.isPlaybackNotice(notificationText(event))
+            return AdBreak.isActivePlaybackBreak(notificationText(event))
         }
         val root = rootInActiveWindow ?: return false
         if (root.packageName?.toString() != "com.spotify.music") {
             return false
         }
-        return AdBreak.isPlayerBreak(collectText(root))
+        return AdBreak.isActivePlaybackBreak(collectText(root))
     }
 
     private fun notificationText(event: AccessibilityEvent): String {

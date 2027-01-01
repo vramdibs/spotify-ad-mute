@@ -26,10 +26,10 @@ Notification access is a separate switch. While the shade is in front, an update
 
 Android warns that the package is not from the store. That is expected. Leave the service on in the full-access check: without it, muting stops.
 
-The service lowers the music volume on the ad screen with a pause timer. If the screen is off or the shade is in front, there is no window event. If the notification still says «Advertisement» and the player session is already named as a song, the volume is restored from the session when the system connects the notification listener. An Advertisement card in the feed leaves the volume unchanged. Android music is one stream, so another app on that stream can get quieter for the length of the ad. The package has no internet. While Spotify is closed, the service receives no events and does not write the volume.
+The service lowers the music volume on the ad screen when the player shows a pause timer or a line such as «Advertisement • 1 of 2», including while Spotify is in front. The same line in the notification mutes even if the media session still names the previous song. If the screen is off or the shade is in front, there is no window event. If the notification still says «Advertisement» and the player session changes to a song title, the volume is restored from the session. An Advertisement card in the feed leaves the volume unchanged. Android music is one stream, so another app on that stream can get quieter for the length of the ad. The package has no internet. While Spotify is closed, the service receives no events and does not write the volume.
 
 Check:
 
-- ad screen with a pause timer: the sound is zero, and after the screen the previous volume is back
+- ad screen with a pause timer or «Advertisement • 1 of 2», Spotify in front: the sound is zero, and after the screen the previous volume is back
 - a feed card while a track is playing: the volume stays the same
 - turn the service off in the middle of an ad: the volume comes back immediately

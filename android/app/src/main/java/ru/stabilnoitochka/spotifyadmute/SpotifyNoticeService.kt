@@ -16,7 +16,7 @@ class SpotifyNoticeService : NotificationListenerService() {
         override fun onMetadataChanged(metadata: MediaMetadata?) {
             val session = sessionText(metadata)
             if (session.isNotEmpty()) {
-                MuteController.onNotice(this@SpotifyNoticeService, session)
+                MuteController.onSession(this@SpotifyNoticeService, session)
             }
         }
     }
@@ -43,7 +43,7 @@ class SpotifyNoticeService : NotificationListenerService() {
         }
         val notice = noticeText(sbn.notification)
         val session = watchSession(sbn.notification)
-        MuteController.onNotice(this, AdBreak.playingText(notice, session))
+        MuteController.onPlayback(this, notice, session)
     }
 
     private fun watchSession(notification: Notification): String {

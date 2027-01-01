@@ -33,7 +33,11 @@ class AdBreakTest {
         assertFalse(AdBreak.isPlayerBreak("Объявление"))
         assertFalse(AdBreak.isPlayerBreak("Spotify Объявление • 1 из 2"))
         assertTrue(AdBreak.isPlaybackNotice("Spotify Объявление • 1 из 2"))
+        assertTrue(AdBreak.isActivePlaybackBreak("Spotify Объявление • 1 из 2"))
+        assertFalse(AdBreak.isActivePlaybackBreak("Advertisement Listen now Best Christmas Songs"))
         assertFalse(AdBreak.isPlaybackNotice("Listen to music, ad-free."))
+        assertFalse(AdBreak.hasAdLabel("Can't Get Enough Of Your Love Papik"))
+        assertTrue(AdBreak.hasAdLabel("Spotify Advertisement"))
     }
 
     @Test
@@ -66,10 +70,9 @@ class AdBreakTest {
         assertFalse(AdBreak.isPlaybackNotice(session))
         val policy = WindowPolicy()
         val ad = "Spotify Объявление • 1 из 2"
-        assertEquals(BreakAction.MUTE_AND_NEXT, policy.onPlaybackText(ad, 0, 4))
-        assertEquals(BreakAction.NONE, policy.onPlaybackText(ad, 1000, 4))
-        val playing = AdBreak.playingText(notice, session)
-        assertEquals(BreakAction.RESTORE, policy.onPlaybackText(playing, 5000, 0))
+        assertEquals(BreakAction.MUTE_AND_NEXT, policy.onNoticeAndSession(ad, "", 0, 4))
+        assertEquals(BreakAction.NONE, policy.onNoticeAndSession(ad, "", 1000, 4))
+        assertEquals(BreakAction.RESTORE, policy.onNoticeAndSession(notice, session, 5000, 0))
     }
 
     @Test
@@ -93,7 +96,7 @@ class AdBreakTest {
         assertEquals(BreakAction.NONE, policy.onPlaybackText(ad, 1000, 6))
         policy.apply(BreakAction.MUTE_AND_NEXT, 6, writer)
         assertFalse(AdBreak.isPlayerBreak("Acqua e Sale — Papik, Frankie Lovecchio"))
-        assertEquals(BreakAction.NONE, WindowPolicy().onWindowText("Spotify Объявление • 1 из 2", 0, true, 6))
+        assertEquals(BreakAction.MUTE_AND_NEXT, WindowPolicy().onWindowText("Spotify Объявление • 1 из 2", 0, true, 6))
         assertEquals(BreakAction.RESTORE, policy.onPlaybackText("Acqua e Sale — Papik", 5000, 0))
         policy.apply(BreakAction.RESTORE, 0, writer)
         assertEquals(listOf(0, 6), written)
@@ -113,5 +116,27 @@ class AdBreakTest {
         assertEquals(BreakAction.RESTORE, policy.onWindowText("playlist", 5000, true, 0))
         policy.apply(BreakAction.RESTORE, 0, writer)
         assertEquals(listOf(0, 5), written)
+    }
+
+    @Test
+    fun foregroundNoticeMutesEvenIfSessionStillNamesTheSong() {
+        val policy = WindowPolicy()
+        val notice = "Spotify Объявление • 1 из 2"
+        val session = "Acqua e Sale Papik Frankie Lovecchio"
+        assertEquals(BreakAction.MUTE_AND_NEXT, policy.onNoticeAndSession(notice, session, 0, 6))
+        assertEquals(BreakAction.NONE, policy.onNoticeAndSession(notice, session, 400, 0))
+        assertEquals(
+            BreakAction.RESTORE,
+            policy.onNoticeAndSession(notice, "Next Song Other Artist", 5000, 0)
+        )
+    }
+
+    @Test
+    fun sessionAdLabelMutesWhenNoticeIsEmpty() {
+        val policy = WindowPolicy()
+        assertEquals(
+            BreakAction.MUTE_AND_NEXT,
+            policy.onNoticeAndSession("", "Advertisement", 0, 5)
+        )
     }
 }
