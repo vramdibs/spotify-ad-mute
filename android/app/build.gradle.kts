@@ -9,8 +9,8 @@ android {
         applicationId = "ru.stabilnoitochka.spotifyadmute"
         minSdk = 26
         targetSdk = 34
-        versionCode = 1
-        versionName = "1.0"
+        versionCode = 2
+        versionName = "1.0.2"
     }
     compileOptions {
         sourceCompatibility = JavaVersion.VERSION_17
